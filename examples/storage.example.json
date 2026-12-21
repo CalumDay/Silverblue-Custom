@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "volumes": [
+    {
+      "role": "data",
+      "luks_uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "filesystem_uuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "subvolume_id": 5,
+      "required": false
+    }
+  ]
+}
