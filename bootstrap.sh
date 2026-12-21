@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Silverblue-Custom: independently trusted, unprivileged testing bootstrap.
 # Do not execute a copy fetched from the repository before authenticating it.
-# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan]
+# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply]
 set -euo pipefail
 export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin
@@ -11,12 +11,12 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$*"; }
 
 [[ $EUID -ne 0 ]] || fail 'Run as your normal user, not root.'
-[[ $# -eq 2 || $# -eq 3 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan]'
+[[ $# -eq 2 || $# -eq 3 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply]'
 release=$1
 expected=$2
 mode=${3-preflight}
 if [[ $# -eq 3 ]]; then
-    [[ $mode == check || $mode == plan ]] || fail 'Only check and plan are implemented; apply is disabled.'
+    [[ $mode == check || $mode == plan || $mode == apply ]] || fail 'Unsupported provisioning mode.'
 fi
 [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]] \
     || fail 'Unsupported release tag format.'
@@ -94,8 +94,12 @@ if [[ $mode == preflight ]]; then
 else
     extract_script scripts/provision.sh
     extract_script scripts/modules/firewall.sh
-    printf '\nRunning verified provisioning %s (no sudo).\n' "$mode"
+    printf '\nRunning verified provisioning %s.\n' "$mode"
     env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
-        "$workdir/scripts/provision.sh" "$mode" || fail 'Configuration check or plan failed; no changes applied.'
-    printf '\nRESULT: Approved release verified; %s completed without changes.\n' "$mode"
+        "$workdir/scripts/provision.sh" "$mode" || fail 'Provisioning did not complete; inspect output before retrying.'
+    if [[ $mode == apply ]]; then
+        printf '\nRESULT: Approved release verified; apply completed.\n'
+    else
+        printf '\nRESULT: Approved release verified; %s completed without changes.\n' "$mode"
+    fi
 fi
