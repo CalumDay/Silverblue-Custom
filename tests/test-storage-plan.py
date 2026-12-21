@@ -44,7 +44,7 @@ class ManifestTests(unittest.TestCase):
     def test_valid(self): self.assertEqual(parse(volume()), [volume()])
     def test_empty(self): self.assertEqual(parse(), [])
     def test_bad_schema(self):
-        for schema in (True, 2, "1"):
+        for schema in (True, 3, "1"):
             with self.assertRaises(ValueError): p.parse_manifest(json.dumps(dict(schema=schema, volumes=[])).encode())
     def test_duplicate_json(self):
         with self.assertRaises(ValueError): p.parse_manifest(b'{"schema":1,"schema":1,"volumes":[]}')

@@ -33,3 +33,11 @@ All outputs carry `write_authorised: false`. Unselected volumes are never unlock
 Run `python3 -B tests/test-storage-plan.py` alongside the previous suites. Tests reuse synthetic discovery fixtures and exercise manifest parsing, privacy checks, portability, missing/optional volumes, conflicts and conservative pending states. Actual signed release and live Fedora storage-plan acceptance remain required. Initial target acceptance can use empty and synthetic manifests without unlocking or altering any disk. The subsequent stage uses a disposable encrypted Btrfs volume for enrolment and boot integration.
 
 References: https://btrfs.readthedocs.io/en/latest/btrfs-subvolume.html ; https://btrfs.readthedocs.io/en/latest/ch-mount-options.html .
+
+## Schema 2 (alpha.7)
+
+Schema 1 remains supported for Btrfs. Schema 2 requires `filesystem_type` (`ext4`
+or `btrfs`) on each volume. For ext4, set `subvolume_id` to JSON null; for Btrfs,
+retain an explicit numeric subvolume ID. The planner still performs no storage
+writes. See [physical enrolment](storage-enrolment.md) for the root-owned local
+registry and its current limitations.
