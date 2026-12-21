@@ -15,3 +15,7 @@ Silverblue desktop.
 ## Status
 
 Early development. Not ready for production use.
+
+## Contributing
+
+Changes to main must go through a pull request.
