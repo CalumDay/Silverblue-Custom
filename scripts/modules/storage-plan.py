@@ -35,14 +35,15 @@ def parse_manifest(data):
     raw = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object,
                      parse_constant=reject_constant)
     if (not isinstance(raw, dict) or set(raw) != {"schema", "volumes"}
-            or type(raw["schema"]) is not int or raw["schema"] != 1
+            or type(raw["schema"]) is not int or raw["schema"] not in (1, 2)
             or not isinstance(raw["volumes"], list) or len(raw["volumes"]) > 32):
-        raise ValueError("expected schema 1 and up to 32 volumes")
+        raise ValueError("expected schema 1 or 2 and up to 32 volumes")
     roles, luks, filesystems = set(), set(), set()
     for v in raw["volumes"]:
-        if not isinstance(v, dict) or set(v) != {
-            "role", "luks_uuid", "filesystem_uuid", "subvolume_id", "required"
-        }:
+        fields = {"role", "luks_uuid", "filesystem_uuid", "subvolume_id", "required"}
+        if raw["schema"] == 2:
+            fields.add("filesystem_type")
+        if not isinstance(v, dict) or set(v) != fields:
             raise ValueError("unexpected or missing volume fields")
         if not isinstance(v["role"], str) or not ROLE.fullmatch(v["role"]):
             raise ValueError("invalid role")
@@ -51,8 +52,15 @@ def parse_manifest(data):
                     or v[key] == "00000000-0000-0000-0000-000000000000"):
                 raise ValueError("expected canonical lowercase nonzero UUID")
         n = v["subvolume_id"]
-        if type(n) is not int or not (n == 5 or 256 <= n < 2**64 - 256):
-            raise ValueError("invalid explicit Btrfs subvolume ID")
+        fs = v.get("filesystem_type", "btrfs")
+        if fs == "ext4":
+            if n is not None:
+                raise ValueError("ext4 must have null subvolume_id")
+        elif fs == "btrfs":
+            if type(n) is not int or not (n == 5 or 256 <= n < 2**64 - 256):
+                raise ValueError("invalid explicit Btrfs subvolume ID")
+        else:
+            raise ValueError("unsupported filesystem type")
         if type(v["required"]) is not bool:
             raise ValueError("required must be boolean")
         for key, seen in (("role", roles), ("luks_uuid", luks), ("filesystem_uuid", filesystems)):
@@ -109,7 +117,7 @@ def evaluate(volumes, report, raw):
                 status, reason = "blocked", "identity-or-target-conflict"
         elif found[0]["state"] == "visible-crypt-mapping" and len(found[0]["visible_mappings"]) == 1:
             m = found[0]["visible_mappings"][0]
-            if m["fstype"] != "btrfs" or (m["uuid"] or "").lower() != v["filesystem_uuid"]:
+            if m["fstype"] != v.get("filesystem_type", "btrfs") or (m["uuid"] or "").lower() != v["filesystem_uuid"]:
                 status, reason = "blocked", "inner-filesystem-mismatch-or-unknown"
             elif len(fs_nodes) != 1 or fs_nodes[0]["path"] != m["path"]:
                 status, reason = "blocked", "ambiguous-inner-filesystem"
@@ -118,12 +126,13 @@ def evaluate(volumes, report, raw):
             elif any(p != target for p in m["mountpoints"]):
                 status, reason = "blocked", "already-mounted-elsewhere"
             else:
-                reason = "visible-identity-matches-subvolume-and-topology-unverified"
+                reason = ("visible-identity-matches-subvolume-and-topology-unverified" if v.get("filesystem_type", "btrfs") == "btrfs" else "visible-identity-matches-topology-unverified")
         else:
             status, reason = "blocked", "ambiguous-mapping"
         results.append({"role": v["role"], "required": v["required"],
                         "luks_uuid": v["luks_uuid"], "filesystem_uuid": v["filesystem_uuid"],
                         "subvolume_id": v["subvolume_id"], "proposed_mount": target,
+                        **({"filesystem_type": v["filesystem_type"]} if "filesystem_type" in v else {}),
                         "proposed_key_reference": v["luks_uuid"], "status": status,
                         "reason": reason, "write_authorised": False})
     return {"schema": 1, "purpose": "preliminary-read-only-plan", "volumes": results,

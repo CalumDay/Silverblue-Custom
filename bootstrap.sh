@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Silverblue-Custom: independently trusted, unprivileged testing bootstrap.
 # Do not execute a copy fetched from the repository before authenticating it.
-# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover|storage-plan MANIFEST]
+# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover|storage-enrol|storage-plan MANIFEST]
 set -euo pipefail
 export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin
@@ -11,7 +11,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$*"; }
 
 [[ $EUID -ne 0 ]] || fail 'Run as your normal user, not root.'
-[[ $# -eq 2 || $# -eq 3 || $# -eq 4 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover|storage-plan MANIFEST]'
+[[ $# -eq 2 || $# -eq 3 || $# -eq 4 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover|storage-enrol|storage-plan MANIFEST]'
 release=$1
 expected=$2
 mode=${3-preflight}
@@ -19,7 +19,7 @@ if [[ $# -eq 4 ]]; then
     [[ $mode == storage-plan && -n $4 ]] || fail 'Expected storage-plan and a private manifest path.'
     manifest=$4
 elif [[ $# -eq 3 ]]; then
-    [[ $mode == check || $mode == plan || $mode == apply || $mode == discover ]] || fail 'Unsupported provisioning mode.'
+    [[ $mode == check || $mode == plan || $mode == apply || $mode == discover || $mode == storage-enrol ]] || fail 'Unsupported provisioning mode.'
 fi
 [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]] \
     || fail 'Unsupported release tag format.'
@@ -96,12 +96,30 @@ if [[ $mode == preflight ]]; then
     env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
         "$workdir/scripts/preflight.sh" || fail 'Preflight failed; no provisioning performed.'
     printf '\nRESULT: Approved release verified and preflight passed.\n'
-elif [[ $mode == discover || $mode == storage-plan ]]; then
+elif [[ $mode == discover || $mode == storage-plan || $mode == storage-enrol ]]; then
     extract_script scripts/modules/storage-discovery.py
     printf '\nRunning verified security preflight before storage discovery.\n'
     env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
         "$workdir/scripts/preflight.sh" || fail 'Preflight failed; discovery not performed.'
-    if [[ $mode == storage-plan ]]; then
+    if [[ $mode == storage-enrol ]]; then
+        extract_script scripts/modules/storage-enrol.py
+        lib=/var/lib/silverblue-custom/libexec
+        # Only execute separately installed root-owned helpers matching this signed release.
+        for path in /var /var/lib /var/lib/silverblue-custom "$lib"; do
+            [[ -d $path && ! -L $path ]] || fail 'Root-owned helper directory missing or unsafe.'
+            [[ $(/usr/bin/stat -c '%u' -- "$path") == 0 ]] || fail 'Unsafe helper directory owner.'
+            perm=$(/usr/bin/stat -c '%a' -- "$path")
+            [[ $perm =~ ^[0-7]{3,4}$ ]] && (( (8#$perm & 022) == 0 )) || fail 'Writable helper directory.'
+        done
+        for helper in storage-enrol.py storage-discovery.py; do
+            [[ -f $lib/$helper && ! -L $lib/$helper ]] || fail 'Installed helper missing or unsafe.'
+            [[ $(/usr/bin/stat -c '%u:%a:%h' -- "$lib/$helper") == 0:755:1 ]] || fail 'Unsafe installed helper owner or mode.'
+            /usr/bin/cmp -s -- "$lib/$helper" "$workdir/scripts/modules/$helper" || fail 'Installed helper differs from approved release.'
+        done
+        [[ -t 0 && -t 1 ]] || fail 'Use a local interactive terminal.'
+        printf '\nApproved root-owned helper matches release. Administrator authentication required.\n'
+        /usr/bin/sudo -k -- /usr/bin/python3 -I -B "$lib/storage-enrol.py" || fail 'Enrolment did not complete; inspect output and retain any pending files.'
+    elif [[ $mode == storage-plan ]]; then
         extract_script scripts/modules/storage-plan.py
         env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/python3 -I -B \
             "$workdir/scripts/modules/storage-plan.py" "$manifest" || fail 'Storage plan did not complete; no storage changes performed.'
