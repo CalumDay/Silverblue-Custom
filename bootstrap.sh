@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Silverblue-Custom: independently trusted, unprivileged testing bootstrap.
 # Do not execute a copy fetched from the repository before authenticating it.
-# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID
+# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan]
 set -euo pipefail
 export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin
@@ -11,9 +11,13 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$*"; }
 
 [[ $EUID -ne 0 ]] || fail 'Run as your normal user, not root.'
-[[ $# -eq 2 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID'
+[[ $# -eq 2 || $# -eq 3 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan]'
 release=$1
 expected=$2
+mode=${3-preflight}
+if [[ $# -eq 3 ]]; then
+    [[ $mode == check || $mode == plan ]] || fail 'Only check and plan are implemented; apply is disabled.'
+fi
 [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]] \
     || fail 'Unsupported release tag format.'
 [[ $expected =~ ^[0-9a-f]{64}$ ]] || fail 'Expected a full SHA-256 tag object ID.'
@@ -69,15 +73,29 @@ git_safe verify-tag "$actual" || fail 'Release signature is invalid or untrusted
 pass 'Release signature verified against independent trust file'
 commit=$(git_safe rev-parse --verify "$actual^{commit}") \
     || fail 'Release does not resolve to a commit.'
-entry=$(git_safe ls-tree "$commit" -- scripts/preflight.sh) \
-    || fail 'Cannot inspect preflight script.'
-[[ $entry =~ ^100755\ blob\ [0-9a-f]{64}$'\t'scripts/preflight\.sh$ ]] \
-    || fail 'Expected an executable regular preflight script in the release.'
-# Extract only the authenticated blob; no checkout, hooks, filters or submodules.
-git_safe cat-file blob "$commit:scripts/preflight.sh" > "$workdir/preflight.sh" \
-    || fail 'Cannot extract verified preflight script.'
-/usr/bin/bash -n "$workdir/preflight.sh" || fail 'Preflight syntax validation failed.'
-printf '\nRunning verified read-only preflight (no sudo).\n'
-env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
-    "$workdir/preflight.sh" || fail 'Preflight failed; no provisioning performed.'
-printf '\nRESULT: Approved release verified and preflight passed.\n'
+# Extract only explicitly allowed, authenticated executable regular blobs.
+# No checkout, hooks, filters or submodules.
+extract_script() {
+    local path=$1 entry oid
+    entry=$(git_safe ls-tree "$commit" -- "$path") || fail "Cannot inspect $path."
+    [[ $entry =~ ^100755\ blob\ ([0-9a-f]{64})$'\t'(.+)$ ]] || fail "Expected executable regular file: $path."
+    oid=${BASH_REMATCH[1]}
+    [[ ${BASH_REMATCH[2]} == "$path" ]] || fail "Unexpected tree path: $path."
+    git_safe cat-file blob "$oid" > "$workdir/$path" || fail "Cannot extract $path."
+    /usr/bin/bash -n "$workdir/$path" || fail "Syntax validation failed: $path."
+}
+mkdir -- "$workdir/scripts" "$workdir/scripts/modules"
+extract_script scripts/preflight.sh
+if [[ $mode == preflight ]]; then
+    printf '\nRunning verified read-only preflight (no sudo).\n'
+    env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
+        "$workdir/scripts/preflight.sh" || fail 'Preflight failed; no provisioning performed.'
+    printf '\nRESULT: Approved release verified and preflight passed.\n'
+else
+    extract_script scripts/provision.sh
+    extract_script scripts/modules/firewall.sh
+    printf '\nRunning verified provisioning %s (no sudo).\n' "$mode"
+    env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
+        "$workdir/scripts/provision.sh" "$mode" || fail 'Configuration check or plan failed; no changes applied.'
+    printf '\nRESULT: Approved release verified; %s completed without changes.\n' "$mode"
+fi
