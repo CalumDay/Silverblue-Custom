@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Silverblue-Custom: independently trusted, unprivileged testing bootstrap.
 # Do not execute a copy fetched from the repository before authenticating it.
-# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover]
+# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover|storage-plan MANIFEST]
 set -euo pipefail
 export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin
@@ -11,11 +11,14 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$*"; }
 
 [[ $EUID -ne 0 ]] || fail 'Run as your normal user, not root.'
-[[ $# -eq 2 || $# -eq 3 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover]'
+[[ $# -eq 2 || $# -eq 3 || $# -eq 4 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover|storage-plan MANIFEST]'
 release=$1
 expected=$2
 mode=${3-preflight}
-if [[ $# -eq 3 ]]; then
+if [[ $# -eq 4 ]]; then
+    [[ $mode == storage-plan && -n $4 ]] || fail 'Expected storage-plan and a private manifest path.'
+    manifest=$4
+elif [[ $# -eq 3 ]]; then
     [[ $mode == check || $mode == plan || $mode == apply || $mode == discover ]] || fail 'Unsupported provisioning mode.'
 fi
 [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]] \
@@ -93,13 +96,19 @@ if [[ $mode == preflight ]]; then
     env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
         "$workdir/scripts/preflight.sh" || fail 'Preflight failed; no provisioning performed.'
     printf '\nRESULT: Approved release verified and preflight passed.\n'
-elif [[ $mode == discover ]]; then
+elif [[ $mode == discover || $mode == storage-plan ]]; then
     extract_script scripts/modules/storage-discovery.py
     printf '\nRunning verified security preflight before storage discovery.\n'
     env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
         "$workdir/scripts/preflight.sh" || fail 'Preflight failed; discovery not performed.'
-    env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/python3 -I -B \
-        "$workdir/scripts/modules/storage-discovery.py" || fail 'Storage discovery failed.'
+    if [[ $mode == storage-plan ]]; then
+        extract_script scripts/modules/storage-plan.py
+        env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/python3 -I -B \
+            "$workdir/scripts/modules/storage-plan.py" "$manifest" || fail 'Storage plan did not complete; no storage changes performed.'
+    else
+        env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/python3 -I -B \
+            "$workdir/scripts/modules/storage-discovery.py" || fail 'Storage discovery failed.'
+    fi
 else
     extract_script scripts/provision.sh
     extract_script scripts/modules/firewall.sh
