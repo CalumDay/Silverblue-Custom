@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Silverblue-Custom: independently trusted, unprivileged testing bootstrap.
 # Do not execute a copy fetched from the repository before authenticating it.
-# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply]
+# Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover]
 set -euo pipefail
 export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin
@@ -11,12 +11,12 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$*"; }
 
 [[ $EUID -ne 0 ]] || fail 'Run as your normal user, not root.'
-[[ $# -eq 2 || $# -eq 3 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply]'
+[[ $# -eq 2 || $# -eq 3 ]] || fail 'Usage: bash bootstrap.sh RELEASE_TAG EXPECTED_TAG_OBJECT_ID [check|plan|apply|discover]'
 release=$1
 expected=$2
 mode=${3-preflight}
 if [[ $# -eq 3 ]]; then
-    [[ $mode == check || $mode == plan || $mode == apply ]] || fail 'Unsupported provisioning mode.'
+    [[ $mode == check || $mode == plan || $mode == apply || $mode == discover ]] || fail 'Unsupported provisioning mode.'
 fi
 [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]] \
     || fail 'Unsupported release tag format.'
@@ -82,7 +82,9 @@ extract_script() {
     oid=${BASH_REMATCH[1]}
     [[ ${BASH_REMATCH[2]} == "$path" ]] || fail "Unexpected tree path: $path."
     git_safe cat-file blob "$oid" > "$workdir/$path" || fail "Cannot extract $path."
-    /usr/bin/bash -n "$workdir/$path" || fail "Syntax validation failed: $path."
+    if [[ $path == *.sh ]]; then
+        /usr/bin/bash -n "$workdir/$path" || fail "Syntax validation failed: $path."
+    fi
 }
 mkdir -- "$workdir/scripts" "$workdir/scripts/modules"
 extract_script scripts/preflight.sh
@@ -91,6 +93,13 @@ if [[ $mode == preflight ]]; then
     env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
         "$workdir/scripts/preflight.sh" || fail 'Preflight failed; no provisioning performed.'
     printf '\nRESULT: Approved release verified and preflight passed.\n'
+elif [[ $mode == discover ]]; then
+    extract_script scripts/modules/storage-discovery.py
+    printf '\nRunning verified security preflight before storage discovery.\n'
+    env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/bash --noprofile --norc \
+        "$workdir/scripts/preflight.sh" || fail 'Preflight failed; discovery not performed.'
+    env -i PATH="$PATH" LC_ALL=C HOME="$HOME" /usr/bin/python3 -I -B \
+        "$workdir/scripts/modules/storage-discovery.py" || fail 'Storage discovery failed.'
 else
     extract_script scripts/provision.sh
     extract_script scripts/modules/firewall.sh
